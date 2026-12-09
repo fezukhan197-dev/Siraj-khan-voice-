@@ -65,21 +65,42 @@ jobs:
               printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
             elif [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
               mkdir -p app
-              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 --decode > app/google-services.json
             else
               echo "::error::Missing app/google-services.json. Commit app/google-services.json into app/ or set GOOGLE_SERVICES_JSON in GitHub Repository Secrets."
+              {
+                echo "### Missing Firebase Configuration (\`app/google-services.json\`)"
+                echo "Commit \`app/google-services.json\` inside \`app/\` or add \`GOOGLE_SERVICES_JSON\` in GitHub Repository Secrets."
+              } >> "$GITHUB_STEP_SUMMARY"
               exit 1
             fi
           fi
-          jq -e '
-            (.client // []) | any(
-              .client_info.android_client_info.package_name == "com.aistudio.kokvoicechat.mvxkqr" and
-              ((.oauth_client // []) | any(.client_type == 3 and (.client_id | length > 0)))
-            )
-          ' app/google-services.json >/dev/null || {
-            echo "::error::app/google-services.json is missing com.aistudio.kokvoicechat.mvxkqr or client_type=3 OAuth client."
-            exit 1
-          }
+          python3 - <<'PY'
+          import json, sys
+          pkg = "com.aistudio.kokvoicechat.mvxkqr"
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          clients = data.get("client") or []
+          matched = [
+              c for c in clients
+              if (c.get("client_info") or {}).get("android_client_info", {}).get("package_name") == pkg
+          ]
+          if not matched:
+              print(f"::error::app/google-services.json does not contain an Android client for {pkg}.")
+              sys.exit(1)
+          has_web_client = any(
+              (o.get("client_type") == 3 and bool(o.get("client_id")))
+              for c in matched
+              for o in (
+                  (c.get("oauth_client") or [])
+                  + (((c.get("services") or {}).get("appinvite_service") or {}).get("other_platform_oauth_client") or [])
+              )
+          )
+          if not has_web_client:
+              print(f"::error::app/google-services.json for {pkg} is missing an OAuth Web Client (client_type=3).")
+              sys.exit(1)
+          print(f"Verified app/google-services.json for {pkg}.")
+          PY
 
       - name: Build APK
         run: |

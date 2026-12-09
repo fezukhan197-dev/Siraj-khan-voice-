@@ -122,10 +122,18 @@ jobs:
               echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON secret."
             elif [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
               mkdir -p app
-              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 --decode > app/google-services.json
               echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
             else
-              echo "::error::Missing app/google-services.json. Commit app/google-services.json into app/ or set GOOGLE_SERVICES_JSON in GitHub Repository Secrets."
+              echo "::error::Missing app/google-services.json in GitHub repository and no GOOGLE_SERVICES_JSON secret is configured."
+              {
+                echo "### Missing Firebase Configuration (\`app/google-services.json\`)"
+                echo "The build stopped because \`app/google-services.json\` is not in your GitHub repository yet."
+                echo ""
+                echo "**How to fix (pick one):**"
+                echo "1. Push/commit your real \`app/google-services.json\` file inside the \`app/\` folder to GitHub, **OR**"
+                echo "2. Open GitHub **Settings → Secrets and variables → Actions → New repository secret**, create \`GOOGLE_SERVICES_JSON\`, and paste the JSON content of \`app/google-services.json\`."
+              } >> "$GITHUB_STEP_SUMMARY"
               exit 1
             fi
           fi
@@ -133,16 +141,32 @@ jobs:
             echo "::error::app/google-services.json exists but is empty."
             exit 1
           fi
-          jq -e '
-            (.client // []) | any(
-              .client_info.android_client_info.package_name == "com.aistudio.kokvoicechat.mvxkqr" and
-              ((.oauth_client // []) | any(.client_type == 3 and (.client_id | length > 0)))
-            )
-          ' app/google-services.json >/dev/null || {
-            echo "::error::app/google-services.json does not contain a valid Firebase Android client for com.aistudio.kokvoicechat.mvxkqr with a Web OAuth client_type=3 (needed for default_web_client_id)."
-            exit 1
-          }
-          echo "Verified app/google-services.json for com.aistudio.kokvoicechat.mvxkqr."
+          python3 - <<'PY'
+          import json, sys
+          pkg = "com.aistudio.kokvoicechat.mvxkqr"
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          clients = data.get("client") or []
+          matched = [
+              c for c in clients
+              if (c.get("client_info") or {}).get("android_client_info", {}).get("package_name") == pkg
+          ]
+          if not matched:
+              print(f"::error::app/google-services.json does not contain an Android client for {pkg}.")
+              sys.exit(1)
+          has_web_client = any(
+              (o.get("client_type") == 3 and bool(o.get("client_id")))
+              for c in matched
+              for o in (
+                  (c.get("oauth_client") or [])
+                  + (((c.get("services") or {}).get("appinvite_service") or {}).get("other_platform_oauth_client") or [])
+              )
+          )
+          if not has_web_client:
+              print(f"::error::app/google-services.json for {pkg} is missing an OAuth Web Client (client_type=3) required to generate default_web_client_id.")
+              sys.exit(1)
+          print(f"Verified app/google-services.json for {pkg} with OAuth Web Client.")
+          PY
 
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace --no-daemon
